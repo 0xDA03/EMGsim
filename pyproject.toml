@@ -1,0 +1,20 @@
+[project]
+name = "emgsim"
+version = "0.1.0"
+description = "High-fidelity GPU-accelerated motor unit pool and surface EMG simulator"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "torch>=2.6",
+    "warp-lang>=1.19.0",
+]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu128", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

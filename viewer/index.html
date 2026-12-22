@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EMGsim Viewer</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.min.js"
+      }
+    }
+  </script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="title-group">
+        <span class="brand">EMGsim</span>
+        <h1 id="run-title">Loading run...</h1>
+      </div>
+      <div class="meta-group">
+        <div id="view-mode-group" class="segmented hidden" role="group" aria-label="View mode">
+          <button type="button" class="seg-btn active" data-mode="split">Split</button>
+          <button type="button" class="seg-btn" data-mode="2d">2D</button>
+          <button type="button" class="seg-btn" data-mode="3d">3D</button>
+        </div>
+        <span id="device-badge" class="badge">Device: —</span>
+        <span id="fs-badge" class="badge">fs: —</span>
+        <span id="duration-badge" class="badge">Duration: —</span>
+        <button id="reload-btn" type="button" class="btn">Reload Run</button>
+      </div>
+    </header>
+
+    <section class="toolbar">
+      <div id="channel-toggles" class="channel-toggles"></div>
+      <div class="toolbar-actions">
+        <span class="hint">2D: Scroll Zoom, Drag Pan, Click Jump &nbsp;|&nbsp; 3D: Orbit / Pan</span>
+        <button id="reset-view-btn" type="button" class="btn btn-secondary">Reset View</button>
+      </div>
+    </section>
+
+    <section id="playback-bar" class="playback-bar hidden">
+      <button id="play-btn" type="button" class="btn">Play</button>
+      <div id="stim-step-group" class="segmented hidden" role="group" aria-label="Step stimulus">
+        <button id="step-back10-btn" type="button" class="seg-btn" title="Step back 10 stimuli (Shift+←)">−10</button>
+        <button id="step-prev-btn" type="button" class="seg-btn" title="Previous stimulus (←)">−1</button>
+        <button id="step-next-btn" type="button" class="seg-btn" title="Next stimulus (→)">+1</button>
+        <button id="step-fwd10-btn" type="button" class="seg-btn" title="Step forward 10 stimuli (Shift+→)">+10</button>
+      </div>
+      <label class="speed-label">
+        Speed
+        <select id="speed-select" class="speed-select">
+          <option value="0.005">0.005×</option>
+          <option value="0.01">0.01×</option>
+          <option value="0.02" selected>0.02×</option>
+          <option value="0.05">0.05×</option>
+          <option value="0.1">0.10×</option>
+          <option value="0.25">0.25×</option>
+          <option value="1">1.00×</option>
+        </select>
+      </label>
+      <input id="time-scrubber" class="time-scrubber" type="range" min="0" max="1" step="0.0001" value="0" />
+      <span id="play-time-label" class="play-time-label">t = 0.0000 s</span>
+      <button id="reset-cam-btn" type="button" class="btn btn-secondary">Reset Camera</button>
+    </section>
+
+    <main id="workspace" class="workspace mode-2d">
+      <section id="panel-3d" class="panel-3d">
+        <div id="three-mount" class="three-mount"></div>
+        <div class="hud-3d">
+          <div id="hud-ap-count" class="hud-title">In-flight APs: 0 &nbsp;|&nbsp; NMJ flashes: 0</div>
+          <div class="hud-sub">Spinal root (left) → Fascicular trunk → Muscle &amp; IZ (right)</div>
+        </div>
+      </section>
+
+      <section id="panel-2d" class="panel-2d">
+        <canvas id="signal-canvas"></canvas>
+        <div id="empty-state" class="empty-state hidden">
+          <p id="empty-message">No run found at <code>runs/latest/manifest.json</code>.</p>
+          <p class="empty-sub">Run <code>uv run python -m sim.nerve</code> in the project root, then click <strong>Reload Run</strong>.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="statusbar">
+      <div id="cursor-time" class="cursor-time">t = —</div>
+      <div id="cursor-values" class="cursor-values">Hover over the plot to inspect samples</div>
+    </footer>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

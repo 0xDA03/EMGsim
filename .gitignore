@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.py[cod]
+runs/
+.pytest_cache/
+.DS_Store
+
+# Real patient recordings: never commit
+QTGdata/
+*.QTG
