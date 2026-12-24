@@ -31,9 +31,20 @@ class CMAPScanConfig:
     n_ceil_flanks: int = 20
     floor_margin_frac: float = 0.12
     ceil_margin_frac: float = 0.12
+    # If set, step the current by this fraction per pulse, as the real protocol does, and place the ends of the
+    # scan as an operator would: start above the point where the response stops growing (98 %) and stop once
+    # nothing visible is left.
+    step_frac: float | None = None
+    top_room: float = 0.19  # log distance from the 98 % point up to the starting current
+    bottom_room: float = 0.12  # log distance from the last visible response down to the final current
+    visible_uV: float = 10.0
+    max_ramp_stimuli: int = 1400
     diam_exponent: float | None = None
     dist_exponent: float | None = None
-    nodal_scatter_cv: float = 0.08
+    # Axon-to-axon threshold scatter; None takes the muscle preset's value.
+    nodal_scatter_cv: float | None = None
+    nodal_tail: float | None = None  # 0 = bell-shaped; about 1 = most axons close together plus a few far-off ones
+    nodal_clip: float | None = None  # largest log-scale deviation of any axon
     rel_spread_mean: float = 0.020
     rel_spread_cv: float = 0.20
     artifact_end_ms: float = 2.2
@@ -113,9 +124,15 @@ def compute_electrical_thresholds(
     dist_exp = config.dist_exponent if config.dist_exponent is not None else preset.dist_exponent
     diam_factor = torch.pow(d_ref_um / nerve.axon_diameter_um, diam_exp)
     dist_factor = torch.pow(d_mm / max(1e-3, dist_ref_mm), dist_exp)
-    nodal_factor = torch.exp(
-        torch.randn(n_units, generator=gen, device=device, dtype=torch.float32) * config.nodal_scatter_cv
-    )
+    nodal_cv = config.nodal_scatter_cv if config.nodal_scatter_cv is not None else preset.nodal_scatter_cv
+    nodal_tail = config.nodal_tail if config.nodal_tail is not None else preset.nodal_tail
+    nodal_clip = config.nodal_clip if config.nodal_clip is not None else preset.nodal_clip
+    scatter = torch.randn(n_units, generator=gen, device=device, dtype=torch.float32) * nodal_cv
+    if nodal_tail > 0.0:
+        # Widen the scatter of a few axons at random, keeping the overall variance unchanged.
+        width = nodal_tail * torch.randn(n_units, generator=gen, device=device, dtype=torch.float32)
+        scatter = scatter * torch.exp(width - nodal_tail**2)
+    nodal_factor = torch.exp(torch.clamp(scatter, min=-nodal_clip, max=nodal_clip))
 
     thresholds_mA = torch.clamp(
         preset.base_threshold_mA * thresh_scale * diam_factor * dist_factor * nodal_factor,
@@ -145,9 +162,23 @@ def compute_electrical_thresholds(
 def build_ds5_stimuli(
     thresholds_mA: torch.Tensor,
     config: CMAPScanConfig = CMAPScanConfig(),
+    unit_sizes_mV: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Build floor flanks + geometric stimulus ramp + ceiling flanks (mA)."""
     device = thresholds_mA.device
+    if config.step_frac is not None and unit_sizes_mV is not None:
+        order = torch.argsort(thresholds_mA)
+        total = torch.cumsum(unit_sizes_mV[order], dim=0)
+        i_low = int((total >= min(config.visible_uV / 1000.0, 0.02 * float(total[-1].item()))).nonzero()[0].item())
+        i_high = int((total >= 0.98 * total[-1]).nonzero()[0].item())
+        log_high = math.log(float(thresholds_mA[order[i_high]].item())) + config.top_room
+        log_low = math.log(float(thresholds_mA[order[i_low]].item())) - config.bottom_room
+        n_ramp = min(config.max_ramp_stimuli, int(round((log_high - log_low) / config.step_frac)) + 1)
+        steps = torch.arange(n_ramp - 1, -1, -1, device=device, dtype=torch.float32)
+        ramp = torch.exp(log_high - config.step_frac * steps)
+        return torch.cat(
+            [ramp[:1].expand(config.n_floor_flanks), ramp, ramp[-1:].expand(config.n_ceil_flanks)]
+        )
     t_min = float(thresholds_mA.min().item())
     t_max = float(thresholds_mA.max().item())
 
@@ -223,7 +254,7 @@ def simulate_cmap_scan(
     fiber_delay_ms: torch.Tensor | None = None,
     fiber_radius_mm: torch.Tensor | None = None,
     expansion_ratio: torch.Tensor | None = None,
-    als_rs_boost: float = 0.35,
+    als_rs_boost: float | None = None,
     g1_offset_xz_mm: tuple[float, float] = (0.0, 0.0),
     g2_offset_xz_mm: tuple[float, float] = (0.0, 0.0),
     cathode_offset_xyz_mm: tuple[float, float, float] = (0.0, 0.0, 0.0),
@@ -274,9 +305,11 @@ def simulate_cmap_scan(
         thresh_scale=thresh_scale,
     )
     if expansion_ratio is not None:
-        rs_scale = 1.0 + als_rs_boost * torch.log(torch.clamp(expansion_ratio, min=1.0))
+        rs_boost = als_rs_boost if als_rs_boost is not None else preset.sprout_flicker_boost
+        rs_scale = 1.0 + rs_boost * torch.log(torch.clamp(expansion_ratio, min=1.0))
         devs_mA = torch.clamp(devs_mA * rs_scale, max=0.08 * thresholds_mA)
-    stimuli_mA = build_ds5_stimuli(thresholds_mA, config=config)
+    unit_sizes_mV = torch.clamp((-bt_smups_mV).max(dim=1).values, min=0.0)
+    stimuli_mA = build_ds5_stimuli(thresholds_mA, config=config, unit_sizes_mV=unit_sizes_mV)
 
     n_units, l_muap = bt_smups_mV.shape
     dt_ms = 1000.0 / float(fs_hz)

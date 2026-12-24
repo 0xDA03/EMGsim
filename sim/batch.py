@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import gc
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import json
 import math
@@ -24,6 +24,76 @@ from .remodeling import ALSConfig, apply_als_remodeling
 from .retest import RetestPerturbationConfig, simulate_retest_pair
 
 MUSCLE_ID_MAP: dict[str, int] = {"APB": 0, "ADM": 1, "TA": 2}
+# Tuned to real APB scans, for (healthy, unit loss): background muscle activity and noise carried by the response.
+BG_EMG_SCALE: dict[str, tuple[float, float]] = {"APB": (0.25, 0.50)}
+EVOKED_NOISE_SCALE: dict[str, tuple[float, float]] = {"APB": (1.0, 1.3)}
+
+
+@dataclass(frozen=True)
+class ThresholdVariety:
+    """How stimulation thresholds differ between people, fitted to the climb of real scans."""
+
+    current_scale: float = 1.0
+    current_log_sd: float = 0.36
+    nerve_radius_scale: float = 1.0
+    nerve_radius_log_sd: float = 0.30
+    max_fascicles: int = 3
+    nodal_scatter_cv: float = 0.13
+    nodal_scatter_log_sd: float = 0.30
+    nodal_tail: float = 1.0
+    nodal_clip: float = 0.6
+    rel_spread_scale: float = 1.15
+
+
+# (healthy, unit loss). Muscles not listed keep the generic ranges below.
+THRESHOLD_VARIETY: dict[str, tuple[ThresholdVariety, ThresholdVariety]] = {
+    "APB": (
+        ThresholdVariety(),
+        ThresholdVariety(
+            current_scale=1.2,
+            current_log_sd=0.44,
+            nerve_radius_scale=1.2,
+            nodal_scatter_cv=0.125,
+            nodal_scatter_log_sd=0.50,
+            nodal_tail=0.75,
+            nodal_clip=0.9,
+            rel_spread_scale=0.75,
+        ),
+    ),
+}
+
+
+@dataclass(frozen=True)
+class HeightVariety:
+    """How much body build and electrode contact differ between people; this sets the spread of CMAP heights."""
+
+    muscle_radius_range: tuple[float, float] = (0.80, 1.35)
+    fibers_log_sd: float = 0.28
+    sigma_r_log_sd: float = 0.48
+    fat_range: tuple[float, float] = (0.60, 2.10)
+
+
+WIDE_VARIETY = HeightVariety()  # training data: deliberately broader than any real group of people
+CLINIC_VARIETY = HeightVariety(  # fitted to real APB scans
+    muscle_radius_range=(0.90, 1.15), fibers_log_sd=0.12, sigma_r_log_sd=0.14, fat_range=(0.80, 1.50)
+)
+# Visit-to-visit repositioning fitted to real APB pairs.
+RETEST_OVERRIDES: dict[str, dict[str, float]] = {
+    "APB": dict(g1_dx_frac_len=0.042, g1_dz_frac_rad=0.17, sigma_r_log_sd=0.09)
+}
+
+
+def _sample_clinic_units(rng: np.random.Generator, als: bool) -> tuple[int, float]:
+    """Return (original unit count, fraction lost) for a person from a realistic clinic."""
+    n_healthy = int(np.clip(round(float(rng.normal(150.0, 30.0))), 80, 250))
+    if not als:
+        return n_healthy, 0.0
+    if float(rng.random()) < 0.35:
+        n_left = math.exp(float(rng.uniform(math.log(2.0), math.log(100.0))))
+    else:
+        n_left = float(rng.uniform(2.0, 100.0))
+    n_left = int(np.clip(round(n_left), 1, n_healthy - 1))
+    return n_healthy, float(np.clip(1.0 - n_left / n_healthy, 0.01, 0.996))
 MUSCLE_MUNE_MAX_DEFAULT: dict[str, int] = {"APB": 250, "ADM": 250, "TA": 400}
 
 
@@ -75,8 +145,26 @@ def _sample_protocol_cfg(
     dist_exponent: float,
     rel_spread_mean: float,
     nodal_scatter_cv: float = 0.08,
+    real_protocol: bool = False,
+    unit_loss: bool = False,
 ) -> CMAPScanConfig:
-    """Sample a DS5 stimulus protocol (independently per visit when vary_protocol=True)."""
+    """Sample a DS5 stimulus protocol (independently per visit when varied or real)."""
+    if real_protocol:
+        # 0.2 % steps from the top down, about 23 constant pulses at the top and none at the bottom.
+        few_at_top = float(rng.random()) < (0.30 if unit_loss else 0.05)
+        top, top_sd, bottom, bottom_sd = (0.16, 1.2, 0.15, 0.55) if unit_loss else (0.19, 0.9, 0.12, 0.60)
+        return CMAPScanConfig(
+            n_floor_flanks=0,
+            n_ceil_flanks=1 if few_at_top else 22,
+            step_frac=0.002,
+            top_room=float(np.clip(top * math.exp(float(rng.normal(0.0, top_sd))), 0.01, 1.0)),
+            bottom_room=float(np.clip(bottom * math.exp(float(rng.normal(0.0, bottom_sd))), 0.05, 1.0)),
+            dist_exponent=dist_exponent,
+            diam_exponent=base.diam_exponent,
+            nodal_scatter_cv=nodal_scatter_cv,
+            rel_spread_mean=rel_spread_mean,
+            seed=seed,
+        )
     if vary_protocol:
         n_ramp = int(rng.integers(240, 761))
         n_floor = int(rng.integers(3, 8)) if float(rng.random()) < 0.08 else int(rng.integers(10, 61))
@@ -113,8 +201,14 @@ def sample_subject_config(
     vary_protocol: bool = False,
     clean: bool = False,
     no_artifact: bool = False,
+    clinic_group: str | None = None,
+    real_protocol: bool = False,
 ) -> tuple[MusclePreset, ALSConfig | None, CMAPScanConfig, CMAPScanConfig]:
-    """Sample a biologically diverse neuromuscular subject with peak/SNR decorrelation."""
+    """Sample a biologically diverse neuromuscular subject with peak/SNR decorrelation.
+
+    clinic_group "HC" or "ALS" draws a person from a realistic clinic instead of the broad training mix.
+    """
+    variety = CLINIC_VARIETY if clinic_group else WIDE_VARIETY
     base = get_preset(muscle_key)
     subj_seed = int(rng.integers(1, 2**31 - 1))
 
@@ -126,7 +220,9 @@ def sample_subject_config(
     else:
         target_mune = int(rng.integers(lo_m, hi_m + 1))
 
-    if target_mune >= 100 and float(rng.random()) < 0.85:
+    if clinic_group:
+        n_healthy, loss_fraction = _sample_clinic_units(rng, als=clinic_group == "ALS")
+    elif target_mune >= 100 and float(rng.random()) < 0.85:
         n_healthy = target_mune
         loss_fraction = 0.0
     elif 70 <= target_mune < 100 and float(rng.random()) < 0.25:
@@ -146,11 +242,11 @@ def sample_subject_config(
     pool_cfg = replace(base.pool_cfg, n_units=n_healthy, seed=subj_seed)
     nerve_cfg = replace(
         base.nerve_cfg,
-        muscle_radius_mm=base.nerve_cfg.muscle_radius_mm * float(rng.uniform(0.80, 1.35)),
+        muscle_radius_mm=base.nerve_cfg.muscle_radius_mm * float(rng.uniform(*variety.muscle_radius_range)),
         seed=subj_seed,
     )
 
-    fiber_scale = float(np.clip(math.exp(float(rng.normal(0.0, 0.28))), 0.50, 2.00))
+    fiber_scale = float(np.clip(math.exp(float(rng.normal(0.0, variety.fibers_log_sd))), 0.50, 2.00))
     min_fib = max(20, int(round(base.muscle_cfg.min_fibers_per_mu * fiber_scale)))
     max_fib = max(min_fib + 20, int(round(base.muscle_cfg.max_fibers_per_mu * fiber_scale)))
     if base.key == "TA" and n_healthy > 180:
@@ -173,25 +269,29 @@ def sample_subject_config(
             if float(rng.random()) < 0.35
             else float(rng.uniform(0.05, 0.50))
         )
+        bg_prob *= BG_EMG_SCALE.get(base.key, (1.0, 1.0))[loss_fraction > 0.0]
         scan_drift = float(rng.uniform(0.005, 0.035)) if float(rng.random()) < 0.55 else 0.0
+        evoked_scale = math.exp(float(rng.normal(0.0, 1.0)))
+        evoked_uV = base.recording_cfg.evoked_noise_uV * EVOKED_NOISE_SCALE.get(base.key, (1.0, 1.0))[loss_fraction > 0.0]
         rec_cfg = replace(
             base.recording_cfg,
             enabled=True,
             include_stim_artifact=not no_artifact,
-            drift_rms_uV=_scale_noise(base.recording_cfg.drift_rms_uV, 2.0, 110.0),
-            hum60_rms_uV=_scale_noise(base.recording_cfg.hum60_rms_uV, 0.4, 22.0),
-            white_rms_uV=_scale_noise(base.recording_cfg.white_rms_uV, 0.8, 28.0),
+            drift_rms_uV=_scale_noise(base.recording_cfg.drift_rms_uV, 0.5, 110.0),
+            hum60_rms_uV=_scale_noise(base.recording_cfg.hum60_rms_uV, 0.1, 22.0),
+            white_rms_uV=_scale_noise(base.recording_cfg.white_rms_uV, 0.2, 28.0),
             artifact_peak_mV_per_mA=_scale_noise(base.recording_cfg.artifact_peak_mV_per_mA, 0.15, 3.0),
             artifact_tail_mV_per_mA=_scale_noise(base.recording_cfg.artifact_tail_mV_per_mA, 0.0005, 0.025),
             bg_emg_prob=bg_prob,
-            twitch_jitter_rel=float(
-                np.clip(base.recording_cfg.twitch_jitter_rel * math.exp(float(rng.normal(0.0, 0.55))), 0.0006, 0.014)
-            ),
+            twitch_jitter_rel=float(np.clip(base.recording_cfg.twitch_jitter_rel * evoked_scale**0.55, 0.0006, 0.014))
+            if base.recording_cfg.twitch_jitter_rel > 0.0
+            else 0.0,
+            evoked_noise_uV=float(np.clip(evoked_uV * evoked_scale**0.65, 0.0, 200.0)),
             scan_drift_amp=scan_drift,
             seed=subj_seed,
         )
 
-    sigma_r_S_m = float(np.clip(0.1 * math.exp(float(rng.normal(0.0, 0.48))), 0.030, 0.32))
+    sigma_r_S_m = float(np.clip(0.1 * math.exp(float(rng.normal(0.0, variety.sigma_r_log_sd))), 0.030, 0.32))
     g1_jitter = min(4.0, 0.05 * nerve_cfg.muscle_length_mm) * float(rng.uniform(-1.0, 1.0))
     g2_jitter = 7.0 * float(rng.uniform(-1.0, 1.0))
     thresh_mult = float(np.clip(math.exp(float(rng.normal(0.0, 0.36))), 0.45, 2.30))
@@ -202,7 +302,7 @@ def sample_subject_config(
         nerve_cfg=nerve_cfg,
         muscle_cfg=muscle_cfg,
         recording_cfg=rec_cfg,
-        fat_thickness_mm=base.fat_thickness_mm * float(rng.uniform(0.60, 2.10)),
+        fat_thickness_mm=base.fat_thickness_mm * float(rng.uniform(*variety.fat_range)),
         g1_x_mm=float(np.clip(base.g1_x_mm + g1_jitter, 5.0, g2_x_sampled - 12.0)),
         g2_x_mm=float(g2_x_sampled),
         base_threshold_mA=base.base_threshold_mA * thresh_mult,
@@ -214,7 +314,7 @@ def sample_subject_config(
         als_cfg = ALSConfig(
             loss_fraction=loss_fraction,
             ff_vulnerability=float(rng.uniform(1.0, 2.8)),
-            max_expansion_factor=float(rng.uniform(3.5, 7.5)),
+            max_expansion_factor=float(rng.uniform(2.5, 5.5) if clinic_group else rng.uniform(3.5, 7.5)),
             sprouting_heterogeneity_cv=float(rng.uniform(0.55, 1.00)),
             seed=subj_seed,
         )
@@ -231,6 +331,8 @@ def sample_subject_config(
         dist_exponent=subj_dist_exp,
         rel_spread_mean=subj_rel_spread,
         nodal_scatter_cv=subj_nodal_cv,
+        real_protocol=real_protocol,
+        unit_loss=loss_fraction > 0.0,
     )
     scan_cfg2 = _sample_protocol_cfg(
         base,
@@ -241,7 +343,31 @@ def sample_subject_config(
         dist_exponent=subj_dist_exp,
         rel_spread_mean=subj_rel_spread,
         nodal_scatter_cv=subj_nodal_cv,
+        real_protocol=real_protocol,
+        unit_loss=loss_fraction > 0.0,
     )
+    if base.key in THRESHOLD_VARIETY:
+        tv = THRESHOLD_VARIETY[base.key][loss_fraction > 0.0]
+        current = tv.current_scale * float(np.clip(math.exp(float(rng.normal(0.0, tv.current_log_sd))), 0.40, 2.50))
+        radius = tv.nerve_radius_scale * math.exp(float(rng.normal(0.0, tv.nerve_radius_log_sd)))
+        nodal_cv = tv.nodal_scatter_cv * math.exp(float(rng.normal(0.0, tv.nodal_scatter_log_sd)))
+        custom_preset = replace(
+            custom_preset,
+            base_threshold_mA=base.base_threshold_mA * current,
+            nerve_cfg=replace(
+                nerve_cfg,
+                trunk_radius_mm=base.nerve_cfg.trunk_radius_mm * radius,
+                n_fascicles=int(rng.integers(1, tv.max_fascicles + 1)),
+                fascicle_rotation_rad=float(rng.uniform(0.0, 2.0 * math.pi)),
+            ),
+        )
+        nodal = dict(
+            nodal_scatter_cv=nodal_cv,
+            nodal_tail=tv.nodal_tail,
+            nodal_clip=tv.nodal_clip,
+            rel_spread_mean=subj_rel_spread * tv.rel_spread_scale,
+        )
+        scan_cfg1, scan_cfg2 = replace(scan_cfg1, **nodal), replace(scan_cfg2, **nodal)
     return custom_preset, als_cfg, scan_cfg1, scan_cfg2
 
 
@@ -253,6 +379,9 @@ def generate_batch(
     mune_min: int = 1,
     mune_max: int | None = None,
     vary_protocol: bool = False,
+    real_protocol: bool = False,
+    clinic: bool = False,
+    als_fraction: float = 0.5,
     fs_hz: int = 10_000,
     save_waveforms: bool = False,
     waveform_dtype: str = "float16",
@@ -266,6 +395,11 @@ def generate_batch(
     if n_scans <= 0:
         raise ValueError("n_scans must be >= 1")
     muscle_keys = [get_preset(m).key for m in muscles]
+    real_protocol = real_protocol or clinic
+    if vary_protocol and real_protocol:
+        raise ValueError("Choose either the varied or the real protocol, not both")
+    if clinic and any(k != "APB" for k in muscle_keys):
+        raise ValueError("The realistic clinic is only fitted for APB")
 
     device = get_device(prefer_cuda=True)
     if device.type == "cuda":
@@ -275,7 +409,7 @@ def generate_batch(
 
     probe_cfg = CMAPScanConfig(n_ramp_stimuli=n_ramp_stimuli, seed=seed)
     n_stim_fixed = probe_cfg.n_floor_flanks + probe_cfg.n_ramp_stimuli + probe_cfg.n_ceil_flanks
-    s_max = (760 + 60 + 60) if vary_protocol else n_stim_fixed
+    s_max = (760 + 60 + 60) if vary_protocol else (1400 + 23) if real_protocol else n_stim_fixed
 
     # Pre-flight: the result arrays below are filled in place, so their size is known up front.
     n_big = 5 * (2 if retest else 1)
@@ -342,6 +476,8 @@ def generate_batch(
     wave_t0_ms: float | None = None
 
     proto_desc = "variable (246..880, indep V1/V2)" if vary_protocol else str(n_stim_fixed)
+    if real_protocol:
+        proto_desc = "real protocol (0.2 % steps)"
     print(
         f"Starting GPU batch generation: {n_scans} subjects x {'2 visits' if retest else '1 visit'} | "
         f"Muscles: {muscle_keys} | MUNE: {mune_min}..{mune_max} | Stimuli/scan: {proto_desc} | "
@@ -362,6 +498,8 @@ def generate_batch(
             vary_protocol=vary_protocol,
             clean=clean,
             no_artifact=no_artifact,
+            clinic_group=("ALS" if float(rng.random()) < als_fraction else "HC") if clinic else None,
+            real_protocol=real_protocol,
         )
 
         for attempt in range(2):
@@ -396,7 +534,9 @@ def generate_batch(
                 n_fibers[i] = int(muscle.n_fibers)
 
                 if retest:
-                    retest_cfg = RetestPerturbationConfig(noise_log_sd=0.45, seed=int(rng.integers(1, 2**31 - 1)))
+                    retest_cfg = RetestPerturbationConfig(
+                        noise_log_sd=0.45, seed=int(rng.integers(1, 2**31 - 1)), **RETEST_OVERRIDES.get(m_key, {})
+                    )
                     pair = simulate_retest_pair(
                         pool,
                         nerve,
@@ -585,6 +725,7 @@ def generate_batch(
         "n_fibers": n_fibers,
         "reinnervation_pct": reinnervation_pct,
         "mean_expansion": mean_expansion,
+        "clinic": np.asarray(clinic),
     }
     if retest:
         payload.update(
@@ -661,8 +802,10 @@ def generate_batch(
         "retest": retest,
         "muscles": muscle_keys,
         "muscle_id_map": MUSCLE_ID_MAP,
-        "n_stimuli": None if vary_protocol else actual_s_max,
+        "n_stimuli": None if vary_protocol or real_protocol else actual_s_max,
         "vary_protocol": vary_protocol,
+        "real_protocol": real_protocol,
+        "clinic": clinic,
         "max_stimuli": actual_s_max,
         "fs_hz": fs_hz,
         "save_waveforms": save_waveforms,
@@ -755,6 +898,13 @@ def main() -> None:
         action="store_true",
         help="Sample variable ramp/flank counts (240..760 ramp, 5..55 flanks) padded to max length",
     )
+    parser.add_argument(
+        "--real-protocol", action="store_true", help="Pulse like the real scans: 0.2 %% steps, constant pulses at the top only"
+    )
+    parser.add_argument(
+        "--clinic", action="store_true", help="Realistic healthy and ALS people (APB only); implies --real-protocol"
+    )
+    parser.add_argument("--als-fraction", type=float, default=0.5, help="Share of ALS people with --clinic")
     parser.add_argument("--fs", type=int, default=10_000, help="Recording sampling rate (Hz)")
     parser.add_argument("--save-waveforms", action="store_true", help="Include padded 10 kHz waveforms in .npz")
     parser.add_argument(
@@ -778,6 +928,9 @@ def main() -> None:
         mune_min=args.mune_min,
         mune_max=args.mune_max,
         vary_protocol=args.vary_protocol,
+        real_protocol=args.real_protocol,
+        clinic=args.clinic,
+        als_fraction=args.als_fraction,
         fs_hz=args.fs,
         save_waveforms=args.save_waveforms,
         waveform_dtype=args.waveform_dtype,

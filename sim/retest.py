@@ -115,6 +115,7 @@ def sample_retest_perturbation(
         else 0.0
     )
 
+    evoked_scale = math.exp(float(r.normal(0.0, config.noise_log_sd)))
     visit2_rec_cfg = replace(
         base_rec_cfg,
         drift_rms_uV=_jitter_pos(base_rec_cfg.drift_rms_uV, 160.0),
@@ -122,7 +123,10 @@ def sample_retest_perturbation(
         white_rms_uV=_jitter_pos(base_rec_cfg.white_rms_uV, 50.0),
         artifact_peak_mV_per_mA=_jitter_pos(base_rec_cfg.artifact_peak_mV_per_mA, 3.0),
         bg_emg_prob=float(np.clip(base_rec_cfg.bg_emg_prob * math.exp(float(r.normal(0.0, 0.35))), 0.0, 0.90)),
-        twitch_jitter_rel=float(np.clip(base_rec_cfg.twitch_jitter_rel * math.exp(float(r.normal(0.0, config.noise_log_sd))), 0.001, 0.018)),
+        twitch_jitter_rel=float(np.clip(base_rec_cfg.twitch_jitter_rel * evoked_scale, 0.001, 0.018))
+        if base_rec_cfg.twitch_jitter_rel > 0.0
+        else 0.0,
+        evoked_noise_uV=float(np.clip(base_rec_cfg.evoked_noise_uV * evoked_scale, 0.0, 250.0)),
         scan_drift_amp=visit2_scan_drift,
         seed=int(r.integers(1, 2**31 - 1)),
     )
@@ -153,7 +157,7 @@ def simulate_retest_pair(
     fiber_delay_ms: torch.Tensor | None = None,
     fiber_radius_mm: torch.Tensor | None = None,
     expansion_ratio: torch.Tensor | None = None,
-    als_rs_boost: float = 0.35,
+    als_rs_boost: float | None = None,
     retest_cfg: RetestPerturbationConfig = RetestPerturbationConfig(),
     rng: np.random.Generator | None = None,
     config2: CMAPScanConfig | None = None,

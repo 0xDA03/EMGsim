@@ -85,8 +85,14 @@ class RecordingConfig:
     bg_emg_prob: float = 0.20
     bg_emg_max_spikes: int = 3
 
-    # Beat-to-beat twitch movement / electrode micro-coupling jitter (proportional to CMAP)
+    # Beat-to-beat noise carried by the response itself. Two forms; either can be 0.
+    # Proportional to the CMAP (ADM and TA, not checked against recordings):
     twitch_jitter_rel: float = 0.0045
+    # Fixed SD as soon as anything responds (APB). Real scans are about six times noisier at full response than
+    # with nothing firing, but the noise is already that loud at 5-25 % of full height, and people with taller
+    # CMAPs do not have more of it.
+    evoked_noise_uV: float = 0.0
+    evoked_noise_corr: float = 0.58  # correlation between one pulse and the next (slow wander)
     scan_drift_amp: float = 0.0
     descending_scan_drift: bool = True
 
@@ -285,6 +291,25 @@ def synthesize_background_emg(
     return bg_mV
 
 
+def synthesize_evoked_noise(
+    clean_waveforms_mV: torch.Tensor, config: RecordingConfig, gen: torch.Generator
+) -> torch.Tensor:
+    """Return a per-pulse scale factor (n_stim, 1) that adds slowly wandering noise to every response."""
+    device = clean_waveforms_mV.device
+    n_stim = clean_waveforms_mV.shape[0]
+    peak_mV = torch.clamp((-clean_waveforms_mV).max(dim=1).values, min=1e-4)
+
+    # First-order autoregressive sequence with unit variance.
+    rho = float(config.evoked_noise_corr)
+    lag = torch.arange(n_stim, device=device).unsqueeze(1) - torch.arange(n_stim, device=device).unsqueeze(0)
+    weights = torch.where(lag >= 0, torch.pow(torch.tensor(rho, device=device), lag.clamp(min=0)), 0.0)
+    weights[:, 1:] *= math.sqrt(1.0 - rho * rho)
+    wander = weights @ torch.randn(n_stim, generator=gen, device=device, dtype=torch.float32)
+
+    # The cap keeps the smallest responses from being swamped, so silent pulses stay silent.
+    return torch.clamp(1.0 + config.evoked_noise_uV / 1000.0 * wander / peak_mV, min=0.5, max=1.5).unsqueeze(1)
+
+
 def apply_recording_layer(
     clean_waveforms_mV: torch.Tensor,
     stim_mA: torch.Tensor,
@@ -308,6 +333,8 @@ def apply_recording_layer(
         evoked = clean_waveforms_mV * twitch_scale
     else:
         evoked = clean_waveforms_mV
+    if config.evoked_noise_uV > 0.0:
+        evoked = evoked * synthesize_evoked_noise(clean_waveforms_mV, config, gen)
 
     if config.scan_drift_amp > 0.0 and n_stim > 4:
         phase = 2.0 * math.pi * float(torch.rand(1, generator=gen, device=device, dtype=torch.float32).item())

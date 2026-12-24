@@ -33,6 +33,10 @@ class MusclePreset:
     diam_exponent: float = 0.50
     dist_exponent: float = 0.58
     sigma_r_S_m: float = 0.1
+    nodal_scatter_cv: float = 0.08
+    nodal_tail: float = 0.0
+    nodal_clip: float = 1.2
+    sprout_flicker_boost: float = 0.35  # extra threshold flicker of units enlarged by sprouting
 
 
 MUSCLE_PRESETS: dict[str, MusclePreset] = {
@@ -46,7 +50,7 @@ MUSCLE_PRESETS: dict[str, MusclePreset] = {
             muscle_radius_mm=5.2,
             iz_center_mm=25.0,
             iz_spread_mm=2.5,
-            trunk_radius_mm=1.7,
+            trunk_radius_mm=1.45,
             diameter_min_um=8.0,
             diameter_max_um=11.5,
             nmj_delay_ms=1.0,
@@ -64,11 +68,14 @@ MUSCLE_PRESETS: dict[str, MusclePreset] = {
             hp_cutoff_hz=6.0,
             artifact_peak_mV_per_mA=0.65,
             artifact_tail_mV_per_mA=0.0025,
-            drift_rms_uV=15.0,
-            hum60_rms_uV=4.0,
-            white_rms_uV=3.5,
-            bg_emg_prob=0.20,
-            twitch_jitter_rel=0.0035,
+            # Noise tuned to the pulse-to-pulse scatter of real APB scans (tuning half, December 2026).
+            drift_rms_uV=4.0,
+            hum60_rms_uV=1.1,
+            hf_tone_rms_uV=0.4,
+            white_rms_uV=0.95,
+            bg_emg_prob=0.05,
+            twitch_jitter_rel=0.0,
+            evoked_noise_uV=21.0,
         ),
         fat_thickness_mm=1.5,
         skin_thickness_mm=1.0,
@@ -77,11 +84,15 @@ MUSCLE_PRESETS: dict[str, MusclePreset] = {
         elec_radius_mm=5.0,
         stim_x_mm=-55.0,
         cathode_depth_mm=4.5,
-        base_threshold_mA=13.0,
+        base_threshold_mA=10.5,
         terminal_delay_ms=1.6,
         muap_duration_ms=25.0,
         diam_exponent=0.50,
         dist_exponent=0.70,
+        nodal_scatter_cv=0.13,
+        nodal_tail=1.0,
+        nodal_clip=0.6,
+        sprout_flicker_boost=0.0,  # real ALS scans show no extra flicker
     ),
     "ADM": MusclePreset(
         key="ADM",

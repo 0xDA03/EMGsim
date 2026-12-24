@@ -35,6 +35,7 @@ class NerveConfig:
     iz_spread_mm: float = 6.0
     trunk_radius_mm: float = 4.0
     n_fascicles: int = 4
+    fascicle_rotation_rad: float = 0.35
     n_path_points: int = 32
     diameter_min_um: float = 7.5
     diameter_max_um: float = 12.5
@@ -84,7 +85,7 @@ def build_nerve(
     fasc_angles = (
         torch.arange(config.n_fascicles, device=device, dtype=torch.float32)
         * (2.0 * math.pi / max(1, config.n_fascicles))
-        + 0.35
+        + config.fascicle_rotation_rad
     )
     fasc_ring_r = config.trunk_radius_mm * 0.52 if config.n_fascicles > 1 else 0.0
     fasc_cy = fasc_ring_r * torch.cos(fasc_angles)
