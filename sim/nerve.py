@@ -31,6 +31,7 @@ class NerveConfig:
     trunk_length_mm: float = 360.0
     muscle_length_mm: float = 140.0
     muscle_radius_mm: float = 18.0
+    muscle_width_ratio: float = 1.0  # width / thickness of the muscle cross-section (1 = round)
     iz_center_mm: float = 70.0
     iz_spread_mm: float = 6.0
     trunk_radius_mm: float = 4.0
@@ -125,7 +126,7 @@ def build_nerve(
     )
     ang_mu = 2.0 * math.pi * torch.rand(n, generator=gen, device=device, dtype=torch.float32)
     y_mu = r_mu * torch.cos(ang_mu)
-    z_mu = r_mu * torch.sin(ang_mu)
+    z_mu = r_mu * torch.sin(ang_mu) * config.muscle_width_ratio
     nmj_pos_mm = torch.stack([x_iz, y_mu, z_mu], dim=1)
 
     p = config.n_path_points

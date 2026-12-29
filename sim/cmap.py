@@ -47,9 +47,11 @@ class CMAPScanConfig:
     nodal_clip: float | None = None  # largest log-scale deviation of any axon
     rel_spread_mean: float = 0.020
     rel_spread_cv: float = 0.20
+    shared_wobble: float = 0.0  # pulse-to-pulse jitter shared by all axons, as a fraction of the current
     artifact_end_ms: float = 2.2
     baseline_noise_uV: float = 8.0
     seed: int = 42
+    threshold_seed: int | None = None  # same value in two scans = every axon keeps its own threshold
 
 
 def build_belly_tendon_electrodes(
@@ -87,7 +89,7 @@ def compute_electrical_thresholds(
     device = nerve.axon_paths_mm.device
     n_units = nerve.axon_diameter_um.numel()
     gen = torch.Generator(device=device)
-    gen.manual_seed(config.seed + 500)
+    gen.manual_seed((config.seed if config.threshold_seed is None else config.threshold_seed) + 500)
 
     # Locate the trunk point closest to the stimulating cathode longitudinal position.
     stim_x = min(-5.0, max(-preset.nerve_cfg.trunk_length_mm + 3.0, preset.stim_x_mm + cathode_offset_xyz_mm[0]))
@@ -325,7 +327,11 @@ def simulate_cmap_scan(
     # Stochastic axonal recruitment across the stimulus ramp.
     gen = torch.Generator(device=device)
     gen.manual_seed(config.seed + 600)
-    z_score = (stimuli_mA.unsqueeze(1) - thresholds_mA.unsqueeze(0)) / (math.sqrt(2.0) * devs_mA.unsqueeze(0))
+    felt_mA = stimuli_mA
+    if config.shared_wobble > 0.0:
+        wobble = torch.randn(stimuli_mA.shape, generator=gen, device=device, dtype=torch.float32)
+        felt_mA = stimuli_mA * (1.0 + config.shared_wobble * wobble)
+    z_score = (felt_mA.unsqueeze(1) - thresholds_mA.unsqueeze(0)) / (math.sqrt(2.0) * devs_mA.unsqueeze(0))
     probs = 0.5 * (1.0 + torch.erf(z_score))
     fired_mask = (torch.rand(probs.shape, generator=gen, device=device, dtype=torch.float32) <= probs).to(torch.float32)
 
@@ -637,6 +643,7 @@ def main() -> None:
                 "x_start": 0.0,
                 "x_end": nerve_cfg.muscle_length_mm,
                 "radius": nerve_cfg.muscle_radius_mm,
+                "width_ratio": nerve_cfg.muscle_width_ratio,
                 "iz_center": nerve_cfg.iz_center_mm,
             },
             "nerve": {

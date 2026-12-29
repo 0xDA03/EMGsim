@@ -116,15 +116,17 @@ def build_muscle(
     n_fibers = int(fiber_mu.numel())
     mu_idx = fiber_mu.to(torch.int64)
 
-    # Place fibers inside each MU's transverse circular territory while staying strictly inside the muscle belly.
+    # Place fibers inside each MU's circular territory, keeping them inside the (possibly flattened) muscle belly.
     terr_r = mu_territory_radius_mm[mu_idx]
-    max_cyl_r = 0.96 * nerve_cfg.muscle_radius_mm
+    half_y = 0.96 * nerve_cfg.muscle_radius_mm
+    half_z = half_y * nerve_cfg.muscle_width_ratio
 
     mu_cy = nerve.nmj_pos_mm[:, 1]
     mu_cz = nerve.nmj_pos_mm[:, 2]
-    mu_cr = torch.hypot(mu_cy, mu_cz)
-    max_center_r = torch.clamp(max_cyl_r - 0.55 * mu_territory_radius_mm, min=0.8)
-    shrink = torch.where(mu_cr > max_center_r, max_center_r / torch.clamp(mu_cr, min=1e-6), torch.ones_like(mu_cr))
+    room_y = torch.clamp(half_y - 0.55 * mu_territory_radius_mm, min=0.8)
+    room_z = torch.clamp(half_z - 0.55 * mu_territory_radius_mm, min=0.8)
+    mu_cr = torch.hypot(mu_cy / room_y, mu_cz / room_z)
+    shrink = 1.0 / torch.clamp(mu_cr, min=1.0)
     center_y = (mu_cy * shrink)[mu_idx]
     center_z = (mu_cz * shrink)[mu_idx]
 
@@ -134,7 +136,7 @@ def build_muscle(
     z_mm = center_z + r_off * torch.sin(theta)
 
     for _ in range(4):
-        outside = (y_mm * y_mm + z_mm * z_mm) > (max_cyl_r * max_cyl_r)
+        outside = (y_mm / half_y) ** 2 + (z_mm / half_z) ** 2 > 1.0
         m_out = int(outside.sum().item())
         if m_out == 0:
             break
@@ -143,13 +145,11 @@ def build_muscle(
         y_mm[outside] = center_y[outside] + r_re * torch.cos(th_re)
         z_mm[outside] = center_z[outside] + r_re * torch.sin(th_re)
 
-    # Safety radial clamp for any edge-case points still outside cylinder boundary.
-    rad_xy = torch.hypot(y_mm, z_mm)
-    clamp_mask = rad_xy > max_cyl_r
-    if clamp_mask.any():
-        scale = max_cyl_r / rad_xy[clamp_mask]
-        y_mm[clamp_mask] = y_mm[clamp_mask] * scale
-        z_mm[clamp_mask] = z_mm[clamp_mask] * scale
+    # Pull any remaining points back to the edge of the belly.
+    edge = torch.sqrt((y_mm / half_y) ** 2 + (z_mm / half_z) ** 2)
+    pull = 1.0 / torch.clamp(edge, min=1.0)
+    y_mm = y_mm * pull
+    z_mm = z_mm * pull
 
     # Longitudinal fiber extent (proximal & distal tendons) and scattered endplate band.
     x_start_mm = torch.clamp(

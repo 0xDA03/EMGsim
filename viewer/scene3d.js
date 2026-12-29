@@ -211,7 +211,8 @@ export function createNerveScene(containerEl) {
       }
     }
 
-    // 2. Translucent target muscle belly cylinder + innervation zone ring.
+    // 2. Translucent target muscle belly cylinder + innervation zone ring (stretched sideways if the muscle is flat).
+    const flat = muscle.width_ratio || 1.0;
 
     const muscleGeo = new THREE.CylinderGeometry(muscle.radius, muscle.radius, mLen, 28, 1, true);
     const muscleMat = new THREE.MeshPhongMaterial({
@@ -224,6 +225,7 @@ export function createNerveScene(containerEl) {
     const muscleMesh = new THREE.Mesh(muscleGeo, muscleMat);
     muscleMesh.rotation.z = -Math.PI / 2;
     muscleMesh.position.set(mCenterX, 0, 0);
+    muscleMesh.scale.z = flat;
     worldGroup.add(muscleMesh);
 
     const wireGeo = new THREE.EdgesGeometry(new THREE.CylinderGeometry(muscle.radius, muscle.radius, mLen, 16, 4));
@@ -231,6 +233,7 @@ export function createNerveScene(containerEl) {
     const wireMesh = new THREE.LineSegments(wireGeo, wireMat);
     wireMesh.rotation.z = -Math.PI / 2;
     wireMesh.position.set(mCenterX, 0, 0);
+    wireMesh.scale.z = flat;
     worldGroup.add(wireMesh);
 
     const izGeo = new THREE.TorusGeometry(muscle.radius + 0.6, 0.45, 10, 40);
@@ -238,6 +241,7 @@ export function createNerveScene(containerEl) {
     const izMesh = new THREE.Mesh(izGeo, izMat);
     izMesh.rotation.y = Math.PI / 2;
     izMesh.position.set(muscle.iz_center, 0, 0);
+    izMesh.scale.x = flat;
     worldGroup.add(izMesh);
 
     // 3. Batch axon polylines by motor unit type into 3 LineSegments meshes.
@@ -417,7 +421,7 @@ export function createNerveScene(containerEl) {
       colorScaleUV = Math.max(1.0, scene3d.electrodes.color_scale_uV || 150.0);
 
       const skinW = mLen + 10.0;
-      const skinD = muscle.radius * 2.2;
+      const skinD = muscle.radius * 2.2 * flat;
       const skinGeo = new THREE.PlaneGeometry(skinW, skinD);
       const skinMat = new THREE.MeshPhongMaterial({
         color: 0x64748b,

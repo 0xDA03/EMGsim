@@ -43,25 +43,29 @@ MUSCLE_PRESETS: dict[str, MusclePreset] = {
     "APB": MusclePreset(
         key="APB",
         full_name="Abductor Pollicis Brevis (Median nerve)",
-        pool_cfg=PoolConfig(n_units=150),
+        pool_cfg=PoolConfig(n_units=145),
         nerve_cfg=NerveConfig(
             trunk_length_mm=70.0,
             muscle_length_mm=50.0,
-            muscle_radius_mm=5.2,
+            # The electrode picks up the whole median-nerve thenar group: a flat slab, not a round belly, whose
+            # endplates are spread along the fibers. Both are needed for a re-placed electrode to change the
+            # number of units it effectively sees, as real retest pairs show (December 2026).
+            muscle_radius_mm=5.0,
+            muscle_width_ratio=3.0,
             iz_center_mm=25.0,
-            iz_spread_mm=2.5,
+            iz_spread_mm=8.0,
             trunk_radius_mm=1.45,
             diameter_min_um=8.0,
             diameter_max_um=11.5,
             nmj_delay_ms=1.0,
         ),
         muscle_cfg=MuscleConfig(
-            min_fibers_per_mu=45,
-            max_fibers_per_mu=185,
+            min_fibers_per_mu=50,
+            max_fibers_per_mu=430,
             territory_radius_min_mm=1.8,
             territory_radius_max_mm=4.2,
             tendon_jitter_mm=1.5,
-            endplate_scatter_mm=1.5,
+            endplate_scatter_mm=2.5,
         ),
         recording_cfg=RecordingConfig(
             elec_smooth_sigma_ms=0.20,
@@ -84,10 +88,10 @@ MUSCLE_PRESETS: dict[str, MusclePreset] = {
         elec_radius_mm=5.0,
         stim_x_mm=-55.0,
         cathode_depth_mm=4.5,
-        base_threshold_mA=10.5,
+        base_threshold_mA=9.5,
         terminal_delay_ms=1.6,
         muap_duration_ms=25.0,
-        diam_exponent=0.50,
+        diam_exponent=-0.60,  # negative: in real APB scans the units recruited last are the larger ones
         dist_exponent=0.70,
         nodal_scatter_cv=0.13,
         nodal_tail=1.0,

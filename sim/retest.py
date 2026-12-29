@@ -30,6 +30,8 @@ class RetestPerturbationConfig:
 
     g1_dx_frac_len: float = 0.06
     g1_dz_frac_rad: float = 0.24
+    g1_dx_mm: float | None = None  # shift of the recording electrode along the fibers; replaces the fraction above
+    g1_dz_mm: float | None = None  # shift across the fibers
     g2_dx_mm: float = 3.0
     g2_dz_mm: float = 2.0
     cathode_dx_mm: float = 3.5
@@ -38,6 +40,10 @@ class RetestPerturbationConfig:
     sigma_r_log_sd: float = 0.13
     thresh_scale_log_sd: float = 0.14
     noise_log_sd: float = 0.22
+    redraw_nodes: bool = True  # a re-placed cathode lines up differently with each axon's nodes
+    gray_zone_log_sd: float = 0.0  # visit-to-visit change in every axon's gray-zone width
+    wobble_mean: float = 0.0  # typical shared pulse-to-pulse jitter (fraction of the current)
+    wobble_log_sd: float = 0.6
     symmetric_visits: bool = True
     seed: int = 1042
 
@@ -80,6 +86,10 @@ def sample_retest_perturbation(
 
     g1_dx_sd = min(6.5, max(2.2, config.g1_dx_frac_len * preset.nerve_cfg.muscle_length_mm))
     g1_dz_sd = min(4.0, max(1.6, config.g1_dz_frac_rad * preset.nerve_cfg.muscle_radius_mm))
+    if config.g1_dx_mm is not None:
+        g1_dx_sd = config.g1_dx_mm
+    if config.g1_dz_mm is not None:
+        g1_dz_sd = config.g1_dz_mm
 
     g2_dx = float(np.clip(r.normal(0.0, config.g2_dx_mm), -2.2 * config.g2_dx_mm, 2.2 * config.g2_dx_mm))
     g2_dz = float(np.clip(r.normal(0.0, config.g2_dz_mm), -2.2 * config.g2_dz_mm, 2.2 * config.g2_dz_mm))
@@ -134,6 +144,14 @@ def sample_retest_perturbation(
         base_scan_cfg,
         seed=int(r.integers(1, 2**31 - 1)),
     )
+    if not config.redraw_nodes:
+        visit2_scan_cfg = replace(visit2_scan_cfg, threshold_seed=config.seed)
+    if config.gray_zone_log_sd > 0.0:
+        gray = math.exp(float(r.normal(0.0, config.gray_zone_log_sd)))
+        visit2_scan_cfg = replace(visit2_scan_cfg, rel_spread_mean=visit2_scan_cfg.rel_spread_mean * gray)
+    if config.wobble_mean > 0.0:
+        wobble = config.wobble_mean * math.exp(float(r.normal(0.0, config.wobble_log_sd)))
+        visit2_scan_cfg = replace(visit2_scan_cfg, shared_wobble=wobble)
 
     return RetestPerturbation(
         g1_offset_xz_mm=(g1_dx, g1_dz),
@@ -452,6 +470,7 @@ def main() -> None:
                 "x_start": 0.0,
                 "x_end": nerve_cfg.muscle_length_mm,
                 "radius": nerve_cfg.muscle_radius_mm,
+                "width_ratio": nerve_cfg.muscle_width_ratio,
                 "iz_center": nerve_cfg.iz_center_mm,
             },
             "nerve": {

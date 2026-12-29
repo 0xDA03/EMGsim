@@ -38,11 +38,11 @@ class ThresholdVariety:
     nerve_radius_scale: float = 1.0
     nerve_radius_log_sd: float = 0.30
     max_fascicles: int = 3
-    nodal_scatter_cv: float = 0.13
+    nodal_scatter_cv: float = 0.095
     nodal_scatter_log_sd: float = 0.30
     nodal_tail: float = 1.0
     nodal_clip: float = 0.6
-    rel_spread_scale: float = 1.15
+    rel_spread_scale: float = 0.78  # gives a typical gray zone of 1.36 % of threshold
 
 
 # (healthy, unit loss). Muscles not listed keep the generic ranges below.
@@ -53,11 +53,11 @@ THRESHOLD_VARIETY: dict[str, tuple[ThresholdVariety, ThresholdVariety]] = {
             current_scale=1.2,
             current_log_sd=0.44,
             nerve_radius_scale=1.2,
-            nodal_scatter_cv=0.125,
+            nodal_scatter_cv=0.105,
             nodal_scatter_log_sd=0.50,
             nodal_tail=0.75,
             nodal_clip=0.9,
-            rel_spread_scale=0.75,
+            rel_spread_scale=0.78,
         ),
     ),
 }
@@ -77,15 +77,25 @@ WIDE_VARIETY = HeightVariety()  # training data: deliberately broader than any r
 CLINIC_VARIETY = HeightVariety(  # fitted to real APB scans
     muscle_radius_range=(0.90, 1.15), fibers_log_sd=0.12, sigma_r_log_sd=0.14, fat_range=(0.80, 1.50)
 )
-# Visit-to-visit repositioning fitted to real APB pairs.
+# What differs between two visits, estimated from 143 real APB pairs (December 2026). The shift along the fibers
+# (90 % range 3.6 to 4.8 mm) is what makes MUNE, flicker and peak change together. The small gray-zone change stands
+# for a second cause the data cannot name: a shared wobble of about 0.25 % fits equally well.
 RETEST_OVERRIDES: dict[str, dict[str, float]] = {
-    "APB": dict(g1_dx_frac_len=0.042, g1_dz_frac_rad=0.17, sigma_r_log_sd=0.09)
+    "APB": dict(
+        g1_dx_mm=4.5,
+        g1_dz_mm=1.6,
+        sigma_r_log_sd=0.04,
+        gray_zone_log_sd=0.10,
+        cathode_dx_mm=4.0,
+        cathode_dy_mm=0.75,
+        cathode_dz_mm=1.6,
+    )
 }
 
 
 def _sample_clinic_units(rng: np.random.Generator, als: bool) -> tuple[int, float]:
     """Return (original unit count, fraction lost) for a person from a realistic clinic."""
-    n_healthy = int(np.clip(round(float(rng.normal(150.0, 30.0))), 80, 250))
+    n_healthy = int(np.clip(round(float(rng.normal(145.0, 29.0))), 75, 240))
     if not als:
         return n_healthy, 0.0
     if float(rng.random()) < 0.35:
@@ -382,6 +392,7 @@ def generate_batch(
     real_protocol: bool = False,
     clinic: bool = False,
     als_fraction: float = 0.5,
+    retest_settings: dict[str, float] | None = None,
     fs_hz: int = 10_000,
     save_waveforms: bool = False,
     waveform_dtype: str = "float16",
@@ -534,9 +545,13 @@ def generate_batch(
                 n_fibers[i] = int(muscle.n_fibers)
 
                 if retest:
-                    retest_cfg = RetestPerturbationConfig(
-                        noise_log_sd=0.45, seed=int(rng.integers(1, 2**31 - 1)), **RETEST_OVERRIDES.get(m_key, {})
-                    )
+                    settings = {
+                        "noise_log_sd": 0.45,
+                        "seed": int(rng.integers(1, 2**31 - 1)),
+                        **RETEST_OVERRIDES.get(m_key, {}),
+                        **(retest_settings or {}),
+                    }
+                    retest_cfg = RetestPerturbationConfig(**settings)
                     pair = simulate_retest_pair(
                         pool,
                         nerve,
@@ -806,6 +821,7 @@ def generate_batch(
         "vary_protocol": vary_protocol,
         "real_protocol": real_protocol,
         "clinic": clinic,
+        "retest_settings": retest_settings or {},
         "max_stimuli": actual_s_max,
         "fs_hz": fs_hz,
         "save_waveforms": save_waveforms,
@@ -874,6 +890,18 @@ def generate_batch(
     return meta
 
 
+def _parse_retest_settings(pairs: list[str]) -> dict[str, float | bool]:
+    """Turn NAME=VALUE words into retest settings, refusing names that do not exist."""
+    known = RetestPerturbationConfig.__dataclass_fields__
+    settings: dict[str, float | bool] = {}
+    for pair in pairs:
+        name, _, value = pair.partition("=")
+        if name not in known or not value:
+            raise SystemExit(f"Unknown retest setting '{pair}'. Known: {', '.join(k for k in known if k != 'seed')}")
+        settings[name] = value.lower() == "true" if value.lower() in ("true", "false") else float(value)
+    return settings
+
+
 def main() -> None:
     """CLI entry point for GPU batch dataset export."""
     parser = argparse.ArgumentParser(description="Batch-export GPU CMAP scans (and Visit-1/2 retest pairs).")
@@ -905,6 +933,13 @@ def main() -> None:
         "--clinic", action="store_true", help="Realistic healthy and ALS people (APB only); implies --real-protocol"
     )
     parser.add_argument("--als-fraction", type=float, default=0.5, help="Share of ALS people with --clinic")
+    parser.add_argument(
+        "--retest-set",
+        nargs="+",
+        default=[],
+        metavar="NAME=VALUE",
+        help="Change what differs between visits, e.g. g1_dx_mm=0 gray_zone_log_sd=0.2 (names from RetestPerturbationConfig)",
+    )
     parser.add_argument("--fs", type=int, default=10_000, help="Recording sampling rate (Hz)")
     parser.add_argument("--save-waveforms", action="store_true", help="Include padded 10 kHz waveforms in .npz")
     parser.add_argument(
@@ -931,6 +966,7 @@ def main() -> None:
         real_protocol=args.real_protocol,
         clinic=args.clinic,
         als_fraction=args.als_fraction,
+        retest_settings=_parse_retest_settings(args.retest_set),
         fs_hz=args.fs,
         save_waveforms=args.save_waveforms,
         waveform_dtype=args.waveform_dtype,
